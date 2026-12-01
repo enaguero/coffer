@@ -1,0 +1,53 @@
+# Weekly Coffer Archive: create + restore-drill verify, the k8s replacement
+# for the host-cron `make backup && make backup-verify`. Runs in the backend
+# image against the same DB/volumes; verify restores into a scratch database
+# so a corrupt archive is caught the week it's written, not the day it's
+# needed. Check on it with: kubectl get jobs -n coffer
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backup
+  namespace: coffer
+spec:
+  schedule: "0 3 * * 0" # Sundays 03:00 UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: backup
+              image: coffer-backend # Skaffold rewrites this to the built sha-tagged image
+              command: ["sh", "-c", "uv run python -m app.backup create && uv run python -m app.backup verify"]
+              env:
+                # Same gotcha as backend.yaml: password before DATABASE_URL.
+                - name: POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef: {name: coffer-secrets, key: POSTGRES_PASSWORD}
+                - name: DATABASE_URL
+                  value: postgresql+psycopg://coffer:$(POSTGRES_PASSWORD)@db:5432/coffer
+                # Config asserts a strong secret at import even for the CLI.
+                - name: JWT_SECRET
+                  valueFrom:
+                    secretKeyRef: {name: coffer-secrets, key: JWT_SECRET}
+                - name: UPLOAD_DIR
+                  value: /app/uploads
+                - name: BACKUP_DIR
+                  value: /app/backups
+                - name: BACKUP_KEEP
+                  value: "5"
+              volumeMounts:
+                - name: uploads
+                  mountPath: /app/uploads
+                - name: backups
+                  mountPath: /app/backups
+          volumes:
+            - name: uploads
+              persistentVolumeClaim:
+                claimName: backend-uploads
+            - name: backups
+              persistentVolumeClaim:
+                claimName: backend-backups

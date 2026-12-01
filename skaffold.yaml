@@ -1,0 +1,41 @@
+# Skaffold — build both images and deploy the k8s/ manifests in one command.
+#
+#   skaffold run            # build + deploy once (to current kubectl context: kind-apps)
+#   skaffold dev            # watch mode: rebuild + redeploy on every file save
+#   skaffold delete         # remove from cluster (PVCs/data survive)
+#
+# Images are tagged with the git commit and side-loaded into kind (no
+# registry). The app lands at http://coffer.localhost.
+apiVersion: skaffold/v4beta13
+kind: Config
+metadata:
+  name: coffer
+build:
+  local:
+    push: false # kind: images are loaded directly, no registry involved
+  artifacts:
+    - image: coffer-backend
+      context: backend
+      docker:
+        dockerfile: Dockerfile # single-stage; its default CMD is already prod-safe
+    - image: coffer-frontend
+      context: frontend
+      docker:
+        dockerfile: Dockerfile
+        target: prod # nginx + built SPA (compose dev uses `target: dev`)
+manifests:
+  rawYaml:
+    - k8s/namespace.yaml
+    - k8s/secret.yaml
+    - k8s/db.yaml
+    - k8s/backend.yaml
+    - k8s/frontend.yaml
+    - k8s/backup-cronjob.yaml
+    - k8s/ingress.yaml
+deploy:
+  kubectl: {}
+profiles:
+  - name: cloud # skaffold run -p cloud --default-repo=<ECR or Artifact Registry>
+    build:
+      local:
+        push: true

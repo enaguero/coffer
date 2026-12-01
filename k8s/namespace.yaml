@@ -1,0 +1,6 @@
+# Everything Coffer owns lives in this namespace; delete it and the app
+# (pods, services, secrets, PVCs) goes with it: kubectl delete namespace coffer
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: coffer

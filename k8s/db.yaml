@@ -1,0 +1,69 @@
+# Postgres: single-writer stateful service — Recreate strategy + PVC, and a
+# ClusterIP Service named "db" so DATABASE_URL keeps its compose-era hostname.
+# Same shape as journal's k8s/db.yaml; image matches compose (16-alpine).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: db-data
+  namespace: coffer
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db
+  namespace: coffer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: db}
+  template:
+    metadata:
+      labels: {app: db}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: coffer
+            - name: POSTGRES_DB
+              value: coffer
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: coffer-secrets, key: POSTGRES_PASSWORD}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "coffer", "-d", "coffer"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "1", memory: 1Gi}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: db-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+  namespace: coffer
+spec:
+  selector: {app: db}
+  ports:
+    - port: 5432
+      targetPort: 5432
