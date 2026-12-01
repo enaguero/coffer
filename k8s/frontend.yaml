@@ -1,0 +1,39 @@
+# The frontend: nginx serving the built SPA and proxying /api → backend.
+# Stateless — no PVC, default RollingUpdate is fine.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: coffer
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: frontend}
+  template:
+    metadata:
+      labels: {app: frontend}
+    spec:
+      containers:
+        - name: frontend
+          image: coffer-frontend # Skaffold rewrites this to the built sha-tagged image
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet: {path: /, port: 80}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: coffer
+spec:
+  selector: {app: frontend}
+  ports:
+    - port: 80
+      targetPort: 80

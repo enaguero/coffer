@@ -34,3 +34,6 @@ backend/backups/
 
 # Statement inbox (host-visible watch folder — user data, never commit)
 /inbox/
+
+# k8s deployment secrets (copy k8s/secret.example.yaml and fill in)
+k8s/secret.yaml

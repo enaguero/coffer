@@ -1,0 +1,25 @@
+# Hostname routing: http://coffer.localhost → the frontend Service, whose
+# nginx serves the SPA and proxies /api to the backend. Browsers resolve
+# *.localhost to 127.0.0.1 automatically.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: coffer
+  namespace: coffer
+  annotations:
+    # Statement uploads (PDF/CSV/OFX) exceed ingress-nginx's 1m default;
+    # matches client_max_body_size in frontend/nginx.conf.
+    nginx.ingress.kubernetes.io/proxy-body-size: 50m
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: coffer.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

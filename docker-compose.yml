@@ -61,6 +61,7 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      target: dev # the Dockerfile's later stages build the k8s prod image
     container_name: coffer-frontend
     restart: unless-stopped
     depends_on:

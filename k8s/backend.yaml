@@ -1,0 +1,160 @@
+# The FastAPI backend: three PVCs mirroring the compose named volumes
+# (uploads = canonical statement originals, backups = Coffer Archives,
+# inbox = statement inbox), plus the Deployment and its Service.
+#
+# NOTE the compose ./inbox host bind-mount has no kind equivalent — the
+# watch-folder (Syncthing/NAS) inbox path is inert here unless the cluster
+# is recreated with an extraMounts entry in ~/apps/kind-cluster.yaml. The
+# PWA share-sheet inbox works: it arrives over HTTP (POST /imports/inbox).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backend-uploads
+  namespace: coffer
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backend-backups
+  namespace: coffer
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backend-inbox
+  namespace: coffer
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: coffer
+spec:
+  replicas: 1
+  # Recreate: prestart runs Alembic migrations — two pods must never race it,
+  # and the RWO volumes can't follow two pods anyway.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: backend}
+  template:
+    metadata:
+      labels: {app: backend}
+    spec:
+      # Deterministic startup (journal's pattern): wait for Postgres before
+      # prestart migrates, instead of crash-looping until the DB is up.
+      initContainers:
+        - name: wait-for-db
+          image: postgres:16-alpine # same image as the db pod — no extra pull
+          command: ["sh", "-c", "until pg_isready -h db -p 5432 -U coffer; do echo waiting for db; sleep 2; done"]
+      containers:
+        - name: backend
+          image: coffer-backend # Skaffold rewrites this to the built sha-tagged image
+          # Same as the compose start command: snapshot-if-migrating, migrate,
+          # then serve (no --reload — this is the prod copy).
+          command: ["sh", "-c", "uv run python -m app.prestart && uv run uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+          ports:
+            - containerPort: 8000
+          env:
+            # GOTCHA: $(VAR) substitution only sees variables defined EARLIER
+            # in this list — POSTGRES_PASSWORD must come before DATABASE_URL.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: coffer-secrets, key: POSTGRES_PASSWORD}
+            - name: DATABASE_URL
+              value: postgresql+psycopg://coffer:$(POSTGRES_PASSWORD)@db:5432/coffer
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef: {name: coffer-secrets, key: JWT_SECRET}
+            # COFFER_ENV is deliberately NOT set: unset = production, which
+            # enforces the strong-JWT-secret boot guard and Secure cookies.
+            # Chrome treats http://*.localhost as a trustworthy origin, so the
+            # Secure cookie is accepted at http://coffer.localhost.
+            - name: ACCESS_TOKEN_EXPIRE_MINUTES
+              value: "1440"
+            # Same-origin via the frontend nginx proxy, so CORS never fires;
+            # set the real origin anyway rather than the dev default.
+            - name: CORS_ORIGINS
+              value: http://coffer.localhost
+            - name: UPLOAD_DIR
+              value: /app/uploads
+            - name: BACKUP_DIR
+              value: /app/backups
+            - name: INBOX_DIR
+              value: /app/inbox
+            - name: BACKUP_KEEP
+              value: "5"
+            # Weekly digest email — empty SMTP_HOST disables sending (the
+            # in-app preview still works). Fill in k8s/secret.yaml to enable.
+            - name: SMTP_HOST
+              valueFrom:
+                secretKeyRef: {name: coffer-secrets, key: SMTP_HOST}
+            - name: SMTP_USERNAME
+              valueFrom:
+                secretKeyRef: {name: coffer-secrets, key: SMTP_USERNAME}
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: coffer-secrets, key: SMTP_PASSWORD}
+            - name: SMTP_FROM
+              valueFrom:
+                secretKeyRef: {name: coffer-secrets, key: SMTP_FROM}
+          volumeMounts:
+            - name: uploads
+              mountPath: /app/uploads
+            - name: backups
+              mountPath: /app/backups
+            - name: inbox
+              mountPath: /app/inbox
+          # Readiness gates traffic; the initial delay covers prestart
+          # (archive check + migrations). Liveness restarts a hung process.
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          # Memory ceiling is generous: pdfplumber statement parsing is the
+          # heaviest path.
+          resources:
+            requests: {cpu: 50m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+      volumes:
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: backend-uploads
+        - name: backups
+          persistentVolumeClaim:
+            claimName: backend-backups
+        - name: inbox
+          persistentVolumeClaim:
+            claimName: backend-inbox
+---
+# Stable DNS name "backend" — the frontend nginx proxies /api/ to it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: coffer
+spec:
+  selector: {app: backend}
+  ports:
+    - port: 8000
+      targetPort: 8000
